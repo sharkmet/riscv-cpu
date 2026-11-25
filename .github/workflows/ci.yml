@@ -8,7 +8,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        block: [alu, regfile]
+        block: [alu, regfile, immgen]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

@@ -1,6 +1,7 @@
 # Run with:  make              (ALU tests, default)
 #            make TEST=alu
 #            make TEST=regfile
+#            make TEST=immgen
 # Add new blocks by adding a section below.
 
 SIM ?= icarus
@@ -23,6 +24,12 @@ ifeq ($(TEST),regfile)
     VERILOG_SOURCES = $(RTL)/regfile.sv
     COCOTB_TOPLEVEL = regfile
     COCOTB_TEST_MODULES = test_regfile
+endif
+
+ifeq ($(TEST),immgen)
+    VERILOG_SOURCES = $(RTL)/immgen.sv
+    COCOTB_TOPLEVEL = immgen
+    COCOTB_TEST_MODULES = test_immgen
 endif
 
 include $(shell cocotb-config --makefiles)/Makefile.sim
