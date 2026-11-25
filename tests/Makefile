@@ -1,5 +1,6 @@
-# Run with:  make            (ALU tests, default)
-#            make TEST=alu   (same thing)
+# Run with:  make              (ALU tests, default)
+#            make TEST=alu
+#            make TEST=regfile
 # Add new blocks by adding a section below.
 
 SIM ?= icarus
@@ -10,11 +11,18 @@ RTL = $(PWD)/../rtl
 COMPILE_ARGS += -g2012 -I$(RTL)
 
 TEST ?= alu
+SIM_BUILD = sim_build_$(TEST)
 
 ifeq ($(TEST),alu)
     VERILOG_SOURCES = $(RTL)/alu.sv
     COCOTB_TOPLEVEL = alu
     COCOTB_TEST_MODULES = test_alu
+endif
+
+ifeq ($(TEST),regfile)
+    VERILOG_SOURCES = $(RTL)/regfile.sv
+    COCOTB_TOPLEVEL = regfile
+    COCOTB_TEST_MODULES = test_regfile
 endif
 
 include $(shell cocotb-config --makefiles)/Makefile.sim

@@ -1,4 +1,4 @@
-tests/sim_build/
+tests/sim_build*/
 tests/results.xml
 tests/__pycache__/
 *.vcd

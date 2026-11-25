@@ -5,6 +5,10 @@ on: [push, pull_request]
 jobs:
   sim:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        block: [alu, regfile]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -14,6 +18,6 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y iverilog
       - name: Install Python deps
         run: pip install -r requirements.txt
-      - name: Run ALU tests
+      - name: Run ${{ matrix.block }} tests
         working-directory: tests
-        run: make TEST=alu WAVES=0
+        run: make TEST=${{ matrix.block }} WAVES=0
