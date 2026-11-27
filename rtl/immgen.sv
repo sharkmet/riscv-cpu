@@ -18,9 +18,7 @@
 // Sign extension: the top bit of every immediate is ALWAYS instr[31].
 // To sign-extend, copy instr[31] into all the upper bits: {N{instr[31]}}
 // makes N copies of it.
-//
-// YOUR TASK: I-type is done as an example. Fill in S, B, U and J,
-// then run `make TEST=immgen` in tests/.
+
 
 `include "riscv_pkg.sv"
 

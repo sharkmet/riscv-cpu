@@ -2,6 +2,8 @@
 #            make TEST=alu
 #            make TEST=regfile
 #            make TEST=immgen
+#            make TEST=control
+#            make TEST=cpu
 # Add new blocks by adding a section below.
 
 SIM ?= icarus
@@ -30,6 +32,19 @@ ifeq ($(TEST),immgen)
     VERILOG_SOURCES = $(RTL)/immgen.sv
     COCOTB_TOPLEVEL = immgen
     COCOTB_TEST_MODULES = test_immgen
+endif
+
+ifeq ($(TEST),control)
+    VERILOG_SOURCES = $(RTL)/control.sv
+    COCOTB_TOPLEVEL = control
+    COCOTB_TEST_MODULES = test_control
+endif
+
+ifeq ($(TEST),cpu)
+    VERILOG_SOURCES = $(RTL)/alu.sv $(RTL)/regfile.sv $(RTL)/immgen.sv $(RTL)/control.sv \
+                      $(RTL)/imem.sv $(RTL)/dmem.sv $(RTL)/cpu.sv
+    COCOTB_TOPLEVEL = cpu
+    COCOTB_TEST_MODULES = test_cpu
 endif
 
 include $(shell cocotb-config --makefiles)/Makefile.sim

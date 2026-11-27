@@ -4,9 +4,9 @@ A 5-stage pipelined RV32I processor in SystemVerilog, verified with cocotb.
 
 ## Status
 
-- [ ] ALU
-- [ ] Register file
-- [ ] Instruction decoder / immediate generator
+- [x] ALU
+- [x] Register file
+- [x] Instruction decoder / immediate generator
 - [ ] Single-cycle core
 - [ ] riscv-tests compliance in CI
 - [ ] 5-stage pipeline (forwarding, hazards, branch flush)
