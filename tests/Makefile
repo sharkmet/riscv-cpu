@@ -4,6 +4,7 @@
 #            make TEST=immgen
 #            make TEST=control
 #            make TEST=cpu
+#            make TEST=riscv     (official RISC-V compliance tests)
 # Add new blocks by adding a section below.
 
 SIM ?= icarus
@@ -45,6 +46,13 @@ ifeq ($(TEST),cpu)
                       $(RTL)/imem.sv $(RTL)/dmem.sv $(RTL)/cpu.sv
     COCOTB_TOPLEVEL = cpu
     COCOTB_TEST_MODULES = test_cpu
+endif
+
+ifeq ($(TEST),riscv)
+    VERILOG_SOURCES = $(RTL)/alu.sv $(RTL)/regfile.sv $(RTL)/immgen.sv $(RTL)/control.sv \
+                      $(RTL)/imem.sv $(RTL)/dmem.sv $(RTL)/cpu.sv
+    COCOTB_TOPLEVEL = cpu
+    COCOTB_TEST_MODULES = test_riscv_tests
 endif
 
 include $(shell cocotb-config --makefiles)/Makefile.sim

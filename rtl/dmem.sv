@@ -18,7 +18,7 @@
 // Reads are combinational. Writes happen on the rising clock edge.
 
 module dmem #(
-    parameter int WORDS = 1024          // 4 KB of data
+    parameter int WORDS = 4096          // 16 KB of data
 ) (
     input  logic        clk,
     input  logic [31:0] addr,

@@ -10,7 +10,7 @@
 // The tests load programs by writing straight into `mem`.
 
 module imem #(
-    parameter int WORDS = 1024          // 1024 words = 4 KB of program space
+    parameter int WORDS = 4096          // 4096 words = 16 KB of program space
 ) (
     input  logic [31:0] addr,
     output logic [31:0] instr
