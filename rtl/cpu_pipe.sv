@@ -1,4 +1,4 @@
-// 5-stage pipelined RV32I CPU.  STEP 1: pipeline registers only, no hazard handling.
+// 5-stage pipelined RV32I CPU.  STEP 2: forwarding.
 //
 //   IF   fetch the instruction at PC
 //   ID   decode: control, immgen, read registers
@@ -13,11 +13,20 @@
 // Naming: a signal called  ex_mem_rd  is "the rd value held in the EX/MEM register",
 // i.e. the rd of the instruction that is currently in the MEM stage.
 //
-// STEP 1 LIMITS (fixed in later steps):
-//   - an instruction can't use a register written by any of the 3 instructions before it
-//   - after a taken branch or jump, the 2 instructions behind it still run
-// So the step 1 tests put 3 nops after every instruction.
-
+// STEP 1 (done): the pipeline registers.
+//
+// STEP 2 (now): FORWARDING. A result is usually ready long before it reaches the
+// register file. Forwarding grabs it from wherever it currently sits:
+//   - the EX/MEM tray   (the instruction 1 ahead of the one in EX)
+//   - the MEM/WB tray   (the instruction 2 ahead)
+//   - a "WB bypass" in ID for the instruction 3 ahead (done for you, see ID)
+// After this step, dependent instructions can run back to back with no nops.
+//
+// STILL NOT HANDLED (later steps):
+//   - load-use: using a LOADED value in the very next instruction (step 3)
+//   - after a taken branch or jump, the 2 instructions behind it still run (step 4)
+//
+// YOUR TASK: TODO 1, 2 and 3 below. Then run `make TEST=pipe`.
 
 `default_nettype none
 
@@ -103,10 +112,21 @@ module cpu_pipe (
         .we(wb_reg_write & ~rst), .rd(wb_rd), .rd_data(wb_data)
     );
 
+    // ---------------- WB bypass (new in step 2, done for you) ----------------
+    // The instruction in WB writes the regfile at the END of this cycle, but the
+    // instruction in ID reads it NOW, so ID would get the old value.
+    // Fix: if WB is writing the exact register ID is reading, use wb_data directly.
+    // (Never for x0: writes to x0 are ignored, so it must always read 0.)
+    logic [31:0] id_rs1_val, id_rs2_val;
+
+    assign id_rs1_val = (wb_reg_write && wb_rd != 5'd0 && wb_rd == id_rs1) ? wb_data : id_rs1_data;
+    assign id_rs2_val = (wb_reg_write && wb_rd != 5'd0 && wb_rd == id_rs2) ? wb_data : id_rs2_data;
+
     // ---------------- ID/EX register (example) ----------------
     // Everything EX, MEM and WB will need about this instruction.
     logic [31:0] id_ex_pc, id_ex_rs1_data, id_ex_rs2_data, id_ex_imm;
     logic [4:0]  id_ex_rd;
+    logic [4:0]  id_ex_rs1, id_ex_rs2;   // new in step 2: WHICH registers this instruction reads
     logic [2:0]  id_ex_funct3;
     logic        id_ex_reg_write, id_ex_alu_src_b, id_ex_mem_read, id_ex_mem_write;
     logic        id_ex_branch, id_ex_jal, id_ex_jalr;
@@ -125,12 +145,13 @@ module cpu_pipe (
         end else begin
             // data the instruction carries
             id_ex_pc        <= if_id_pc;
-            id_ex_rs1_data  <= id_rs1_data;
-            id_ex_rs2_data  <= id_rs2_data;
+            id_ex_rs1_data  <= id_rs1_val;      // step 2: the WB-bypassed values
+            id_ex_rs2_data  <= id_rs2_val;
             id_ex_imm       <= id_imm;
             id_ex_rd        <= id_rd;
             id_ex_funct3    <= id_funct3;
-            // control signals for EX
+            id_ex_rs1       <= id_rs1;
+            id_ex_rs2       <= id_rs2;
             id_ex_alu_src_a <= id_alu_src_a;
             id_ex_alu_src_b <= id_alu_src_b;
             id_ex_alu_op    <= id_alu_op;
@@ -152,15 +173,72 @@ module cpu_pipe (
     logic [31:0] ex_alu_a, ex_alu_b, ex_alu_result;
     logic        ex_alu_zero, ex_branch_taken;
 
+    // The later trays, declared here (instead of next to their always_ff blocks)
+    // because the forwarding unit below reads them, and a signal must be
+    // declared before it's used.
+    logic [31:0] ex_mem_alu_result, ex_mem_rs2_data, ex_mem_pc_plus4;
+    logic [4:0]  ex_mem_rd;
+    logic [2:0]  ex_mem_funct3;
+    logic        ex_mem_reg_write, ex_mem_mem_read, ex_mem_mem_write;
+    logic [1:0]  ex_mem_wb_sel;
+    logic [31:0] mem_wb_alu_result, mem_wb_mem_rdata, mem_wb_pc_plus4;
+    logic [4:0]  mem_wb_rd;
+    logic        mem_wb_reg_write;
+    logic [1:0]  mem_wb_wb_sel;
+
+    logic [31:0] ex_mem_fwd_value;
+    assign ex_mem_fwd_value = (ex_mem_wb_sel == `WB_PC4) ? ex_mem_pc_plus4 : ex_mem_alu_result;
+
+    `define FWD_NONE 2'd0     // no one ahead writes it: use id_ex_rs1_data (the register file)
+    `define FWD_MEM  2'd1     // take ex_mem_fwd_value   (instruction 1 ahead)
+    `define FWD_WB   2'd2     // take wb_data            (instruction 2 ahead)
+
+    logic [1:0] fwd_a, fwd_b;   // where rs1 / rs2 should come from
+
+    always_comb begin
+        fwd_a = `FWD_NONE;
+        fwd_b = `FWD_NONE;
+        // rs1
+        if (ex_mem_reg_write && ex_mem_rd != 5'd0 && ex_mem_rd == id_ex_rs1)
+            fwd_a = `FWD_MEM;
+        else if (mem_wb_reg_write && mem_wb_rd != 5'd0 && mem_wb_rd == id_ex_rs1)
+            fwd_a = `FWD_WB;
+        // rs2
+        if (ex_mem_reg_write && ex_mem_rd != 5'd0 && ex_mem_rd == id_ex_rs2)
+            fwd_b = `FWD_MEM;
+        else if (mem_wb_reg_write && mem_wb_rd != 5'd0 && mem_wb_rd == id_ex_rs2)
+            fwd_b = `FWD_WB;
+    end
+
+    // The forwarding muxes: up-to-date values of rs1 and rs2.
+    logic [31:0] ex_rs1_val, ex_rs2_val;
+
+    always_comb begin
+        case (fwd_a)
+            `FWD_MEM: ex_rs1_val = ex_mem_fwd_value;
+            `FWD_WB:  ex_rs1_val = wb_data;
+            default:  ex_rs1_val = id_ex_rs1_data;
+        endcase
+    end
+
+    always_comb begin
+        case (fwd_b)
+            `FWD_MEM: ex_rs2_val = ex_mem_fwd_value;
+            `FWD_WB:  ex_rs2_val = wb_data;
+            default:  ex_rs2_val = id_ex_rs2_data;
+        endcase
+    end
+
+    // ---------------- ALU (now uses the forwarded values) ----------------
     always_comb begin
         case (id_ex_alu_src_a)
             `A_PC:   ex_alu_a = id_ex_pc;
             `A_ZERO: ex_alu_a = 32'd0;
-            default: ex_alu_a = id_ex_rs1_data;
+            default: ex_alu_a = ex_rs1_val;
         endcase
     end
 
-    assign ex_alu_b = id_ex_alu_src_b ? id_ex_imm : id_ex_rs2_data;
+    assign ex_alu_b = id_ex_alu_src_b ? id_ex_imm : ex_rs2_val;
 
     alu u_alu (.a(ex_alu_a), .b(ex_alu_b), .alu_op(id_ex_alu_op),
                .result(ex_alu_result), .zero(ex_alu_zero));
@@ -180,12 +258,8 @@ module cpu_pipe (
                          id_ex_jalr ? {ex_alu_result[31:1], 1'b0} :
                                       id_ex_pc + id_ex_imm;
 
-    // change things (reg_write, mem_read, mem_write).
-    logic [31:0] ex_mem_alu_result, ex_mem_rs2_data, ex_mem_pc_plus4;
-    logic [4:0]  ex_mem_rd;
-    logic [2:0]  ex_mem_funct3;
-    logic        ex_mem_reg_write, ex_mem_mem_read, ex_mem_mem_write;
-    logic [1:0]  ex_mem_wb_sel;
+    // ---------------- EX/MEM register ----------------
+    // (its signals are declared at the top of EX, because forwarding uses them)
 
     always_ff @(posedge clk) begin
         if (rst) begin
@@ -193,15 +267,15 @@ module cpu_pipe (
             ex_mem_mem_read   <= 1'b0;
             ex_mem_mem_write  <= 1'b0;
         end else begin
-            ex_mem_alu_result <= ex_alu_result;        // the ALU's answer, made in EX
-            ex_mem_rs2_data   <= id_ex_rs2_data;       // store data, carried along
-            ex_mem_pc_plus4   <= id_ex_pc + 32'd4;     // return address for jal/jalr
+            ex_mem_alu_result <= ex_alu_result;
+            ex_mem_rs2_data   <= ex_rs2_val;           // step 2: the FORWARDED value (for stores)
+            ex_mem_pc_plus4   <= id_ex_pc + 32'd4;
             ex_mem_rd         <= id_ex_rd;
             ex_mem_funct3     <= id_ex_funct3;
             ex_mem_mem_read   <= id_ex_mem_read;
             ex_mem_mem_write  <= id_ex_mem_write;
             ex_mem_reg_write  <= id_ex_reg_write;
-            ex_mem_wb_sel     <= id_ex_wb_sel ;
+            ex_mem_wb_sel     <= id_ex_wb_sel;
         end
     end
 
@@ -215,18 +289,16 @@ module cpu_pipe (
         .we(ex_mem_mem_write & ~rst), .wdata(ex_mem_rs2_data), .rdata(mem_rdata)
     );
 
-    logic [31:0] mem_wb_alu_result, mem_wb_mem_rdata, mem_wb_pc_plus4;
-    logic [4:0]  mem_wb_rd;
-    logic        mem_wb_reg_write;
-    logic [1:0]  mem_wb_wb_sel;
+    // ---------------- MEM/WB register ----------------
+    // (its signals are declared at the top of EX, because forwarding uses them)
 
     always_ff @(posedge clk) begin
         if (rst) begin
             mem_wb_reg_write  <= 1'b0;
         end else begin
-            mem_wb_mem_rdata  <= mem_rdata;            // what dmem read, made in MEM
             mem_wb_alu_result <= ex_mem_alu_result;
-            mem_wb_pc_plus4   <= ex_mem_pc_plus4;;
+            mem_wb_mem_rdata  <= mem_rdata;
+            mem_wb_pc_plus4   <= ex_mem_pc_plus4;
             mem_wb_rd         <= ex_mem_rd;
             mem_wb_reg_write  <= ex_mem_reg_write;
             mem_wb_wb_sel     <= ex_mem_wb_sel;

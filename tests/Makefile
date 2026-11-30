@@ -60,7 +60,7 @@ ifeq ($(TEST),pipe)
     VERILOG_SOURCES = $(RTL)/alu.sv $(RTL)/regfile.sv $(RTL)/immgen.sv $(RTL)/control.sv \
                       $(RTL)/imem.sv $(RTL)/dmem.sv $(RTL)/cpu_pipe.sv
     COCOTB_TOPLEVEL = cpu_pipe
-    COCOTB_TEST_MODULES = test_pipe
+    COCOTB_TEST_MODULES = test_pipe,test_pipe_fwd
 endif
 
 include $(shell cocotb-config --makefiles)/Makefile.sim
