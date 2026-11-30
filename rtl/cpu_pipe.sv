@@ -1,4 +1,4 @@
-// 5-stage pipelined RV32I CPU.  STEP 2: forwarding.
+// 5-stage pipelined RV32I CPU.  STEP 3: load-use stall.
 //
 //   IF   fetch the instruction at PC
 //   ID   decode: control, immgen, read registers
@@ -13,20 +13,8 @@
 // Naming: a signal called  ex_mem_rd  is "the rd value held in the EX/MEM register",
 // i.e. the rd of the instruction that is currently in the MEM stage.
 //
-// STEP 1 (done): the pipeline registers.
-//
-// STEP 2 (now): FORWARDING. A result is usually ready long before it reaches the
-// register file. Forwarding grabs it from wherever it currently sits:
-//   - the EX/MEM tray   (the instruction 1 ahead of the one in EX)
-//   - the MEM/WB tray   (the instruction 2 ahead)
-//   - a "WB bypass" in ID for the instruction 3 ahead (done for you, see ID)
-// After this step, dependent instructions can run back to back with no nops.
-//
-// STILL NOT HANDLED (later steps):
-//   - load-use: using a LOADED value in the very next instruction (step 3)
-//   - after a taken branch or jump, the 2 instructions behind it still run (step 4)
-//
-// YOUR TASK: TODO 1, 2 and 3 below. Then run `make TEST=pipe`.
+// STILL NOT HANDLED: after a taken branch or jump, the 2 instructions behind it
+// still run (step 4).
 
 `default_nettype none
 
@@ -53,27 +41,24 @@ module cpu_pipe (
     logic [31:0] pc, pc_next, if_instr;
     logic        ex_redirect;           // from EX: a taken branch or a jump
     logic [31:0] ex_target;             // from EX: where to jump to
+    logic        stall;                 // STEP 3: from the hazard unit in ID: "wait one cycle"
 
     always_ff @(posedge clk) begin
         if (rst) pc <= 32'd0;
-        else     pc <= pc_next;
+        else if (!stall) pc <= pc_next;
     end
 
-    // Normally fetch the next instruction. If the instruction in EX is a taken
-    // branch or a jump, go to its target instead.
     assign pc_next = ex_redirect ? ex_target : pc + 32'd4;
 
     imem u_imem (.addr(pc), .instr(if_instr));
 
-    // ---------------- IF/ID register (example) ----------------
-    // ID needs the instruction, and its PC (for auipc, jal, branches).
     logic [31:0] if_id_pc, if_id_instr;
 
     always_ff @(posedge clk) begin
         if (rst) begin
             if_id_pc    <= 32'd0;
             if_id_instr <= 32'h00000013;        // nop
-        end else begin
+        end else if (!stall) begin 
             if_id_pc    <= pc;
             if_id_instr <= if_instr;
         end
@@ -122,19 +107,21 @@ module cpu_pipe (
     assign id_rs1_val = (wb_reg_write && wb_rd != 5'd0 && wb_rd == id_rs1) ? wb_data : id_rs1_data;
     assign id_rs2_val = (wb_reg_write && wb_rd != 5'd0 && wb_rd == id_rs2) ? wb_data : id_rs2_data;
 
-    // ---------------- ID/EX register (example) ----------------
+    // ---------------- ID/EX register ----------------
     // Everything EX, MEM and WB will need about this instruction.
     logic [31:0] id_ex_pc, id_ex_rs1_data, id_ex_rs2_data, id_ex_imm;
     logic [4:0]  id_ex_rd;
-    logic [4:0]  id_ex_rs1, id_ex_rs2;   // new in step 2: WHICH registers this instruction reads
+    logic [4:0]  id_ex_rs1, id_ex_rs2;
     logic [2:0]  id_ex_funct3;
     logic        id_ex_reg_write, id_ex_alu_src_b, id_ex_mem_read, id_ex_mem_write;
     logic        id_ex_branch, id_ex_jal, id_ex_jalr;
     logic [1:0]  id_ex_alu_src_a, id_ex_wb_sel;
     logic [3:0]  id_ex_alu_op;
 
+    assign stall = id_ex_mem_read && id_ex_rd != 0 && (id_ex_rd == id_rs1 || id_ex_rd == id_rs2);
+
     always_ff @(posedge clk) begin
-        if (rst) begin
+        if (rst || stall) begin
             // A "bubble": all control signals off, so it does nothing.
             id_ex_reg_write <= 1'b0;
             id_ex_mem_read  <= 1'b0;
@@ -152,6 +139,7 @@ module cpu_pipe (
             id_ex_funct3    <= id_funct3;
             id_ex_rs1       <= id_rs1;
             id_ex_rs2       <= id_rs2;
+            // control signals for EX
             id_ex_alu_src_a <= id_alu_src_a;
             id_ex_alu_src_b <= id_alu_src_b;
             id_ex_alu_op    <= id_alu_op;
@@ -189,25 +177,19 @@ module cpu_pipe (
     logic [31:0] ex_mem_fwd_value;
     assign ex_mem_fwd_value = (ex_mem_wb_sel == `WB_PC4) ? ex_mem_pc_plus4 : ex_mem_alu_result;
 
-    `define FWD_NONE 2'd0     // no one ahead writes it: use id_ex_rs1_data (the register file)
-    `define FWD_MEM  2'd1     // take ex_mem_fwd_value   (instruction 1 ahead)
-    `define FWD_WB   2'd2     // take wb_data            (instruction 2 ahead)
+    `define FWD_NONE 2'd0
+    `define FWD_MEM  2'd1
+    `define FWD_WB   2'd2
 
-    logic [1:0] fwd_a, fwd_b;   // where rs1 / rs2 should come from
+    logic [1:0] fwd_a, fwd_b; 
 
     always_comb begin
         fwd_a = `FWD_NONE;
         fwd_b = `FWD_NONE;
-        // rs1
-        if (ex_mem_reg_write && ex_mem_rd != 5'd0 && ex_mem_rd == id_ex_rs1)
-            fwd_a = `FWD_MEM;
-        else if (mem_wb_reg_write && mem_wb_rd != 5'd0 && mem_wb_rd == id_ex_rs1)
-            fwd_a = `FWD_WB;
-        // rs2
-        if (ex_mem_reg_write && ex_mem_rd != 5'd0 && ex_mem_rd == id_ex_rs2)
-            fwd_b = `FWD_MEM;
-        else if (mem_wb_reg_write && mem_wb_rd != 5'd0 && mem_wb_rd == id_ex_rs2)
-            fwd_b = `FWD_WB;
+        if (ex_mem_reg_write && ex_mem_rd != 5'd0 && ex_mem_rd == id_ex_rs1)      fwd_a = `FWD_MEM;
+        else if (mem_wb_reg_write && mem_wb_rd != 5'd0 && mem_wb_rd == id_ex_rs1) fwd_a = `FWD_WB;
+        if (ex_mem_reg_write && ex_mem_rd != 5'd0 && ex_mem_rd == id_ex_rs2)      fwd_b = `FWD_MEM;
+        else if (mem_wb_reg_write && mem_wb_rd != 5'd0 && mem_wb_rd == id_ex_rs2) fwd_b = `FWD_WB;
     end
 
     // The forwarding muxes: up-to-date values of rs1 and rs2.
@@ -268,7 +250,7 @@ module cpu_pipe (
             ex_mem_mem_write  <= 1'b0;
         end else begin
             ex_mem_alu_result <= ex_alu_result;
-            ex_mem_rs2_data   <= ex_rs2_val;           // step 2: the FORWARDED value (for stores)
+            ex_mem_rs2_data   <= ex_rs2_val;
             ex_mem_pc_plus4   <= id_ex_pc + 32'd4;
             ex_mem_rd         <= id_ex_rd;
             ex_mem_funct3     <= id_ex_funct3;
