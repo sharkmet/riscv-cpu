@@ -7,6 +7,7 @@
 #            make TEST=riscv     (official RISC-V compliance tests)
 #            make TEST=pipe      (pipelined CPU)
 #            make TEST=riscv_pipe (compliance tests on the pipelined CPU)
+#            make TEST=perf_cpu / perf_pipe, then python3 perf_report.py  (CPI)
 # Add new blocks by adding a section below.
 
 SIM ?= icarus
@@ -69,6 +70,20 @@ ifeq ($(TEST),riscv_pipe)
                       $(RTL)/imem.sv $(RTL)/dmem.sv $(RTL)/cpu_pipe.sv
     COCOTB_TOPLEVEL = cpu_pipe
     COCOTB_TEST_MODULES = test_riscv_tests
+endif
+
+ifeq ($(TEST),perf_cpu)
+    VERILOG_SOURCES = $(RTL)/alu.sv $(RTL)/regfile.sv $(RTL)/immgen.sv $(RTL)/control.sv \
+                      $(RTL)/imem.sv $(RTL)/dmem.sv $(RTL)/cpu.sv
+    COCOTB_TOPLEVEL = cpu
+    COCOTB_TEST_MODULES = test_perf
+endif
+
+ifeq ($(TEST),perf_pipe)
+    VERILOG_SOURCES = $(RTL)/alu.sv $(RTL)/regfile.sv $(RTL)/immgen.sv $(RTL)/control.sv \
+                      $(RTL)/imem.sv $(RTL)/dmem.sv $(RTL)/cpu_pipe.sv
+    COCOTB_TOPLEVEL = cpu_pipe
+    COCOTB_TEST_MODULES = test_perf
 endif
 
 include $(shell cocotb-config --makefiles)/Makefile.sim
