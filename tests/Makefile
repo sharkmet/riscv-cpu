@@ -6,6 +6,7 @@
 #            make TEST=cpu
 #            make TEST=riscv     (official RISC-V compliance tests)
 #            make TEST=pipe      (pipelined CPU)
+#            make TEST=riscv_pipe (compliance tests on the pipelined CPU)
 # Add new blocks by adding a section below.
 
 SIM ?= icarus
@@ -60,7 +61,14 @@ ifeq ($(TEST),pipe)
     VERILOG_SOURCES = $(RTL)/alu.sv $(RTL)/regfile.sv $(RTL)/immgen.sv $(RTL)/control.sv \
                       $(RTL)/imem.sv $(RTL)/dmem.sv $(RTL)/cpu_pipe.sv
     COCOTB_TOPLEVEL = cpu_pipe
-    COCOTB_TEST_MODULES = test_pipe,test_pipe_fwd,test_pipe_load
+    COCOTB_TEST_MODULES = test_pipe,test_pipe_fwd,test_pipe_load,test_pipe_flush
+endif
+
+ifeq ($(TEST),riscv_pipe)
+    VERILOG_SOURCES = $(RTL)/alu.sv $(RTL)/regfile.sv $(RTL)/immgen.sv $(RTL)/control.sv \
+                      $(RTL)/imem.sv $(RTL)/dmem.sv $(RTL)/cpu_pipe.sv
+    COCOTB_TOPLEVEL = cpu_pipe
+    COCOTB_TEST_MODULES = test_riscv_tests
 endif
 
 include $(shell cocotb-config --makefiles)/Makefile.sim

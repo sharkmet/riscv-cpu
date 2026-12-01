@@ -1,20 +1,5 @@
-// 5-stage pipelined RV32I CPU.  STEP 3: load-use stall.
-//
-//   IF   fetch the instruction at PC
-//   ID   decode: control, immgen, read registers
-//   EX   ALU; decide branches and jumps
-//   MEM  data memory
-//   WB   write the result into rd
-//
-// Between the stages are PIPELINE REGISTERS (IF/ID, ID/EX, EX/MEM, MEM/WB).
-// On every clock edge, each instruction moves one stage to the right, carrying
-// with it everything the later stages will need.
-//
-// Naming: a signal called  ex_mem_rd  is "the rd value held in the EX/MEM register",
-// i.e. the rd of the instruction that is currently in the MEM stage.
-//
-// STILL NOT HANDLED: after a taken branch or jump, the 2 instructions behind it
-// still run (step 4).
+// 5-stage pipelined RV32I CPU: IF, ID, EX, MEM, WB.
+// Hazards: forwarding (EX/MEM, MEM/WB, WB bypass), load-use stall, flush on taken branches/jumps.
 
 `default_nettype none
 
@@ -30,21 +15,27 @@
 `define WB_PC4 2'd2
 `endif
 
+`define FWD_NONE 2'd0
+`define FWD_MEM  2'd1
+`define FWD_WB   2'd2
+
 module cpu_pipe (
     input  logic clk,
     input  logic rst
 );
 
     // =======================================================================
-    // IF: fetch
+    // IF
     // =======================================================================
     logic [31:0] pc, pc_next, if_instr;
-    logic        ex_redirect;           // from EX: a taken branch or a jump
-    logic [31:0] ex_target;             // from EX: where to jump to
-    logic        stall;                 // STEP 3: from the hazard unit in ID: "wait one cycle"
+    logic        ex_redirect;
+    logic [31:0] ex_target;
+    logic        stall, flush;
+
+    assign flush = ex_redirect;
 
     always_ff @(posedge clk) begin
-        if (rst) pc <= 32'd0;
+        if (rst)         pc <= 32'd0;
         else if (!stall) pc <= pc_next;
     end
 
@@ -52,20 +43,21 @@ module cpu_pipe (
 
     imem u_imem (.addr(pc), .instr(if_instr));
 
+    // IF/ID
     logic [31:0] if_id_pc, if_id_instr;
 
     always_ff @(posedge clk) begin
-        if (rst) begin
+        if (rst || flush) begin
             if_id_pc    <= 32'd0;
-            if_id_instr <= 32'h00000013;        // nop
-        end else if (!stall) begin 
+            if_id_instr <= 32'h00000013;    // nop
+        end else if (!stall) begin
             if_id_pc    <= pc;
             if_id_instr <= if_instr;
         end
     end
 
     // =======================================================================
-    // ID: decode and read registers
+    // ID
     // =======================================================================
     logic [4:0]  id_rs1, id_rs2, id_rd;
     logic [2:0]  id_funct3;
@@ -85,7 +77,6 @@ module cpu_pipe (
 
     immgen u_immgen (.instr(if_id_instr), .imm(id_imm));
 
-    // Written by the WB stage (see the bottom of the file).
     logic        wb_reg_write;
     logic [4:0]  wb_rd;
     logic [31:0] wb_data;
@@ -97,32 +88,26 @@ module cpu_pipe (
         .we(wb_reg_write & ~rst), .rd(wb_rd), .rd_data(wb_data)
     );
 
-    // ---------------- WB bypass (new in step 2, done for you) ----------------
-    // The instruction in WB writes the regfile at the END of this cycle, but the
-    // instruction in ID reads it NOW, so ID would get the old value.
-    // Fix: if WB is writing the exact register ID is reading, use wb_data directly.
-    // (Never for x0: writes to x0 are ignored, so it must always read 0.)
+    // WB bypass: WB writes the regfile at the end of this cycle, ID reads it now.
     logic [31:0] id_rs1_val, id_rs2_val;
 
     assign id_rs1_val = (wb_reg_write && wb_rd != 5'd0 && wb_rd == id_rs1) ? wb_data : id_rs1_data;
     assign id_rs2_val = (wb_reg_write && wb_rd != 5'd0 && wb_rd == id_rs2) ? wb_data : id_rs2_data;
 
-    // ---------------- ID/EX register ----------------
-    // Everything EX, MEM and WB will need about this instruction.
+    // ID/EX
     logic [31:0] id_ex_pc, id_ex_rs1_data, id_ex_rs2_data, id_ex_imm;
-    logic [4:0]  id_ex_rd;
-    logic [4:0]  id_ex_rs1, id_ex_rs2;
+    logic [4:0]  id_ex_rd, id_ex_rs1, id_ex_rs2;
     logic [2:0]  id_ex_funct3;
     logic        id_ex_reg_write, id_ex_alu_src_b, id_ex_mem_read, id_ex_mem_write;
     logic        id_ex_branch, id_ex_jal, id_ex_jalr;
     logic [1:0]  id_ex_alu_src_a, id_ex_wb_sel;
     logic [3:0]  id_ex_alu_op;
 
-    assign stall = id_ex_mem_read && id_ex_rd != 0 && (id_ex_rd == id_rs1 || id_ex_rd == id_rs2);
+    // Load-use hazard: the load in EX writes a register the instruction in ID reads.
+    assign stall = id_ex_mem_read && id_ex_rd != 5'd0 && (id_ex_rd == id_rs1 || id_ex_rd == id_rs2);
 
     always_ff @(posedge clk) begin
-        if (rst || stall) begin
-            // A "bubble": all control signals off, so it does nothing.
+        if (rst || stall || flush) begin    // bubble
             id_ex_reg_write <= 1'b0;
             id_ex_mem_read  <= 1'b0;
             id_ex_mem_write <= 1'b0;
@@ -130,40 +115,34 @@ module cpu_pipe (
             id_ex_jal       <= 1'b0;
             id_ex_jalr      <= 1'b0;
         end else begin
-            // data the instruction carries
             id_ex_pc        <= if_id_pc;
-            id_ex_rs1_data  <= id_rs1_val;      // step 2: the WB-bypassed values
+            id_ex_rs1_data  <= id_rs1_val;
             id_ex_rs2_data  <= id_rs2_val;
             id_ex_imm       <= id_imm;
             id_ex_rd        <= id_rd;
-            id_ex_funct3    <= id_funct3;
             id_ex_rs1       <= id_rs1;
             id_ex_rs2       <= id_rs2;
-            // control signals for EX
+            id_ex_funct3    <= id_funct3;
             id_ex_alu_src_a <= id_alu_src_a;
             id_ex_alu_src_b <= id_alu_src_b;
             id_ex_alu_op    <= id_alu_op;
             id_ex_branch    <= id_branch;
             id_ex_jal       <= id_jal;
             id_ex_jalr      <= id_jalr;
-            // control signals for MEM
             id_ex_mem_read  <= id_mem_read;
             id_ex_mem_write <= id_mem_write;
-            // control signals for WB
             id_ex_reg_write <= id_reg_write;
             id_ex_wb_sel    <= id_wb_sel;
         end
     end
 
     // =======================================================================
-    // EX: ALU, branches and jumps   (same logic as your single-cycle CPU)
+    // EX
     // =======================================================================
     logic [31:0] ex_alu_a, ex_alu_b, ex_alu_result;
     logic        ex_alu_zero, ex_branch_taken;
 
-    // The later trays, declared here (instead of next to their always_ff blocks)
-    // because the forwarding unit below reads them, and a signal must be
-    // declared before it's used.
+    // Declared here because forwarding reads them.
     logic [31:0] ex_mem_alu_result, ex_mem_rs2_data, ex_mem_pc_plus4;
     logic [4:0]  ex_mem_rd;
     logic [2:0]  ex_mem_funct3;
@@ -174,14 +153,12 @@ module cpu_pipe (
     logic        mem_wb_reg_write;
     logic [1:0]  mem_wb_wb_sel;
 
+    // Forwarding
     logic [31:0] ex_mem_fwd_value;
+    logic [1:0]  fwd_a, fwd_b;
+    logic [31:0] ex_rs1_val, ex_rs2_val;
+
     assign ex_mem_fwd_value = (ex_mem_wb_sel == `WB_PC4) ? ex_mem_pc_plus4 : ex_mem_alu_result;
-
-    `define FWD_NONE 2'd0
-    `define FWD_MEM  2'd1
-    `define FWD_WB   2'd2
-
-    logic [1:0] fwd_a, fwd_b; 
 
     always_comb begin
         fwd_a = `FWD_NONE;
@@ -191,9 +168,6 @@ module cpu_pipe (
         if (ex_mem_reg_write && ex_mem_rd != 5'd0 && ex_mem_rd == id_ex_rs2)      fwd_b = `FWD_MEM;
         else if (mem_wb_reg_write && mem_wb_rd != 5'd0 && mem_wb_rd == id_ex_rs2) fwd_b = `FWD_WB;
     end
-
-    // The forwarding muxes: up-to-date values of rs1 and rs2.
-    logic [31:0] ex_rs1_val, ex_rs2_val;
 
     always_comb begin
         case (fwd_a)
@@ -211,7 +185,7 @@ module cpu_pipe (
         endcase
     end
 
-    // ---------------- ALU (now uses the forwarded values) ----------------
+    // ALU
     always_comb begin
         case (id_ex_alu_src_a)
             `A_PC:   ex_alu_a = id_ex_pc;
@@ -225,6 +199,7 @@ module cpu_pipe (
     alu u_alu (.a(ex_alu_a), .b(ex_alu_b), .alu_op(id_ex_alu_op),
                .result(ex_alu_result), .zero(ex_alu_zero));
 
+    // Branches and jumps
     always_comb begin
         ex_branch_taken = 1'b0;
         if (id_ex_branch) begin
@@ -240,9 +215,7 @@ module cpu_pipe (
                          id_ex_jalr ? {ex_alu_result[31:1], 1'b0} :
                                       id_ex_pc + id_ex_imm;
 
-    // ---------------- EX/MEM register ----------------
-    // (its signals are declared at the top of EX, because forwarding uses them)
-
+    // EX/MEM
     always_ff @(posedge clk) begin
         if (rst) begin
             ex_mem_reg_write  <= 1'b0;
@@ -262,7 +235,7 @@ module cpu_pipe (
     end
 
     // =======================================================================
-    // MEM: data memory
+    // MEM
     // =======================================================================
     logic [31:0] mem_rdata;
 
@@ -271,9 +244,7 @@ module cpu_pipe (
         .we(ex_mem_mem_write & ~rst), .wdata(ex_mem_rs2_data), .rdata(mem_rdata)
     );
 
-    // ---------------- MEM/WB register ----------------
-    // (its signals are declared at the top of EX, because forwarding uses them)
-
+    // MEM/WB
     always_ff @(posedge clk) begin
         if (rst) begin
             mem_wb_reg_write  <= 1'b0;
@@ -288,7 +259,7 @@ module cpu_pipe (
     end
 
     // =======================================================================
-    // WB: write back
+    // WB
     // =======================================================================
     assign wb_reg_write = mem_wb_reg_write;
     assign wb_rd        = mem_wb_rd;
