@@ -1,5 +1,9 @@
 // 5-stage pipelined RV32I CPU: IF, ID, EX, MEM, WB.
 // Hazards: forwarding (EX/MEM, MEM/WB, WB bypass), load-use stall, flush on taken branches/jumps.
+// Memory map:  0x0000_0000  data memory (16 KB)
+//              0x1000_0000  UART TX     (write: send the low byte)
+//              0x1000_0004  UART status (read: bit 0 = busy)
+//              0x1000_0008  cycle count (read: clock cycles since reset)
 
 `default_nettype none
 
@@ -19,9 +23,12 @@
 `define FWD_MEM  2'd1
 `define FWD_WB   2'd2
 
-module cpu_pipe (
+module cpu_pipe #(
+    parameter int UART_CLKS_PER_BIT = 434     // 50 MHz / 115200 baud
+) (
     input  logic clk,
-    input  logic rst
+    input  logic rst,
+    output logic uart_txd
 );
 
     // =======================================================================
@@ -235,14 +242,48 @@ module cpu_pipe (
     end
 
     // =======================================================================
-    // MEM
+    // MEM: data memory and memory-mapped I/O
     // =======================================================================
-    logic [31:0] mem_rdata;
+    logic [31:0] mem_rdata;      // what a load gets (from memory OR a device)
+    logic [31:0] dmem_rdata;     // what data memory read
+    logic [31:0] io_rdata;       // what the devices read
+    logic        is_io;          // this load/store is to a device, not memory
+
+    assign is_io = ex_mem_alu_result[31:28] == 4'h1;
 
     dmem u_dmem (
         .clk(clk), .addr(ex_mem_alu_result), .funct3(ex_mem_funct3),
-        .we(ex_mem_mem_write & ~rst), .wdata(ex_mem_rs2_data), .rdata(mem_rdata)
+        .we(ex_mem_mem_write & ~rst & ~is_io), .wdata(ex_mem_rs2_data), .rdata(dmem_rdata)
     );
+
+    logic [1:0]  io_reg;
+    logic        uart_start, uart_busy;
+    logic [31:0] cycle_count;
+
+    assign io_reg = ex_mem_alu_result[3:2];
+
+    assign uart_start = ex_mem_mem_write & is_io & (io_reg == 2'd0) & ~rst;
+
+    uart_tx #(.CLKS_PER_BIT(UART_CLKS_PER_BIT)) u_uart (
+        .clk(clk), .rst(rst), .data(ex_mem_rs2_data[7:0]), .start(uart_start),
+        .txd(uart_txd), .busy(uart_busy)
+    );
+
+    always_ff @(posedge clk) begin
+        if (rst) cycle_count <= 32'd0;
+        else     cycle_count <= cycle_count + 32'd1;
+    end
+
+    // What a load from a device register returns.
+    always_comb begin
+        case (io_reg)
+            2'd1:    io_rdata = {31'd0, uart_busy};   // 0x1000_0004: UART status
+            2'd2:    io_rdata = cycle_count;          // 0x1000_0008: cycle counter
+            default: io_rdata = 32'd0;
+        endcase
+    end
+
+    assign mem_rdata = is_io ? io_rdata : dmem_rdata;
 
     // MEM/WB
     always_ff @(posedge clk) begin
