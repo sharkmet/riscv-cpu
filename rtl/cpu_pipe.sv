@@ -4,6 +4,9 @@
 //              0x1000_0000  UART TX     (write: send the low byte)
 //              0x1000_0004  UART status (read: bit 0 = busy)
 //              0x1000_0008  cycle count (read: clock cycles since reset)
+// Memories are block-RAM style (clocked reads), so the design maps onto an FPGA:
+//   - instruction memory is read with the NEXT pc, so the instruction is ready in IF
+//   - data memory is read in MEM, and the load value is picked out in WB
 
 `default_nettype none
 
@@ -24,7 +27,9 @@
 `define FWD_WB   2'd2
 
 module cpu_pipe #(
-    parameter int UART_CLKS_PER_BIT = 434     // 50 MHz / 115200 baud
+    parameter int    UART_CLKS_PER_BIT = 434,  // 50 MHz / 115200 baud
+    parameter        IMEM_INIT = "",           // program to preload (for the FPGA)
+    parameter        DMEM_INIT = ""            // its data, loaded at 0x2000
 ) (
     input  logic clk,
     input  logic rst,
@@ -48,7 +53,13 @@ module cpu_pipe #(
 
     assign pc_next = ex_redirect ? ex_target : pc + 32'd4;
 
-    imem u_imem (.addr(pc), .instr(if_instr));
+    logic [31:0] fetch_addr;
+
+    assign fetch_addr = rst ? 32'd0 :
+                        stall ? pc   :
+                                pc_next;
+
+    imem_bram #(.INIT_FILE(IMEM_INIT)) u_imem (.clk(clk), .addr(fetch_addr), .instr(if_instr));
 
     // IF/ID
     logic [31:0] if_id_pc, if_id_instr;
@@ -155,10 +166,14 @@ module cpu_pipe #(
     logic [2:0]  ex_mem_funct3;
     logic        ex_mem_reg_write, ex_mem_mem_read, ex_mem_mem_write;
     logic [1:0]  ex_mem_wb_sel;
-    logic [31:0] mem_wb_alu_result, mem_wb_mem_rdata, mem_wb_pc_plus4;
+    logic [31:0] mem_wb_alu_result, mem_wb_pc_plus4;
     logic [4:0]  mem_wb_rd;
     logic        mem_wb_reg_write;
     logic [1:0]  mem_wb_wb_sel;
+    logic [2:0]  mem_wb_funct3;      // load size        (new: needed in WB now)
+    logic [1:0]  mem_wb_byte_off;    // which byte/half  (new)
+    logic        mem_wb_is_io;       // device load?     (new)
+    logic [31:0] mem_wb_io_rdata;    // device value     (new)
 
     // Forwarding
     logic [31:0] ex_mem_fwd_value;
@@ -244,16 +259,15 @@ module cpu_pipe #(
     // =======================================================================
     // MEM: data memory and memory-mapped I/O
     // =======================================================================
-    logic [31:0] mem_rdata;      // what a load gets (from memory OR a device)
-    logic [31:0] dmem_rdata;     // what data memory read
+    logic [31:0] dmem_word;      // data memory's read: the whole word, arrives in WB
     logic [31:0] io_rdata;       // what the devices read
     logic        is_io;          // this load/store is to a device, not memory
 
     assign is_io = ex_mem_alu_result[31:28] == 4'h1;
 
-    dmem u_dmem (
+    dmem_bram #(.INIT_FILE(DMEM_INIT)) u_dmem (
         .clk(clk), .addr(ex_mem_alu_result), .funct3(ex_mem_funct3),
-        .we(ex_mem_mem_write & ~rst & ~is_io), .wdata(ex_mem_rs2_data), .rdata(dmem_rdata)
+        .we(ex_mem_mem_write & ~rst & ~is_io), .wdata(ex_mem_rs2_data), .rdata(dmem_word)
     );
 
     logic [1:0]  io_reg;
@@ -283,16 +297,17 @@ module cpu_pipe #(
         endcase
     end
 
-    assign mem_rdata = is_io ? io_rdata : dmem_rdata;
-
     // MEM/WB
     always_ff @(posedge clk) begin
         if (rst) begin
             mem_wb_reg_write  <= 1'b0;
         end else begin
             mem_wb_alu_result <= ex_mem_alu_result;
-            mem_wb_mem_rdata  <= mem_rdata;
             mem_wb_pc_plus4   <= ex_mem_pc_plus4;
+            mem_wb_funct3     <= ex_mem_funct3;
+            mem_wb_byte_off   <= ex_mem_alu_result[1:0];
+            mem_wb_is_io      <= is_io;
+            mem_wb_io_rdata   <= io_rdata;
             mem_wb_rd         <= ex_mem_rd;
             mem_wb_reg_write  <= ex_mem_reg_write;
             mem_wb_wb_sel     <= ex_mem_wb_sel;
@@ -304,6 +319,31 @@ module cpu_pipe #(
     // =======================================================================
     assign wb_reg_write = mem_wb_reg_write;
     assign wb_rd        = mem_wb_rd;
+
+    // Pick a byte / half-word out of the loaded word and extend it to 32 bits
+    // (this used to happen inside dmem; it moved here because the word now arrives in WB).
+    logic [31:0] load_value, mem_wb_mem_rdata;
+    logic [7:0]  ld_b;
+    logic [15:0] ld_h;
+
+    always_comb begin
+        case (mem_wb_byte_off)
+            2'd0:    ld_b = dmem_word[7:0];
+            2'd1:    ld_b = dmem_word[15:8];
+            2'd2:    ld_b = dmem_word[23:16];
+            default: ld_b = dmem_word[31:24];
+        endcase
+        ld_h = mem_wb_byte_off[1] ? dmem_word[31:16] : dmem_word[15:0];
+        case (mem_wb_funct3)
+            3'b000:  load_value = {{24{ld_b[7]}},  ld_b};     // lb
+            3'b001:  load_value = {{16{ld_h[15]}}, ld_h};     // lh
+            3'b100:  load_value = {24'd0, ld_b};              // lbu
+            3'b101:  load_value = {16'd0, ld_h};              // lhu
+            default: load_value = dmem_word;                  // lw
+        endcase
+    end
+
+    assign mem_wb_mem_rdata = mem_wb_is_io ? mem_wb_io_rdata: load_value;
 
     always_comb begin
         case (mem_wb_wb_sel)

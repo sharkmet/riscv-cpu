@@ -68,7 +68,7 @@ endif
 
 ifeq ($(TEST),pipe)
     VERILOG_SOURCES = $(RTL)/alu.sv $(RTL)/regfile.sv $(RTL)/immgen.sv $(RTL)/control.sv \
-                      $(RTL)/imem.sv $(RTL)/dmem.sv $(RTL)/uart_tx.sv $(RTL)/cpu_pipe.sv
+                      $(RTL)/imem_bram.sv $(RTL)/dmem_bram.sv $(RTL)/uart_tx.sv $(RTL)/cpu_pipe.sv
     COCOTB_TOPLEVEL = cpu_pipe
     COCOTB_TEST_MODULES = test_pipe,test_pipe_fwd,test_pipe_load,test_pipe_flush,test_mmio
     COMPILE_ARGS += -Pcpu_pipe.UART_CLKS_PER_BIT=8
@@ -76,7 +76,7 @@ endif
 
 ifeq ($(TEST),riscv_pipe)
     VERILOG_SOURCES = $(RTL)/alu.sv $(RTL)/regfile.sv $(RTL)/immgen.sv $(RTL)/control.sv \
-                      $(RTL)/imem.sv $(RTL)/dmem.sv $(RTL)/uart_tx.sv $(RTL)/cpu_pipe.sv
+                      $(RTL)/imem_bram.sv $(RTL)/dmem_bram.sv $(RTL)/uart_tx.sv $(RTL)/cpu_pipe.sv
     COCOTB_TOPLEVEL = cpu_pipe
     COCOTB_TEST_MODULES = test_riscv_tests
 endif
@@ -90,7 +90,7 @@ endif
 
 ifeq ($(TEST),perf_pipe)
     VERILOG_SOURCES = $(RTL)/alu.sv $(RTL)/regfile.sv $(RTL)/immgen.sv $(RTL)/control.sv \
-                      $(RTL)/imem.sv $(RTL)/dmem.sv $(RTL)/uart_tx.sv $(RTL)/cpu_pipe.sv
+                      $(RTL)/imem_bram.sv $(RTL)/dmem_bram.sv $(RTL)/uart_tx.sv $(RTL)/cpu_pipe.sv
     COCOTB_TOPLEVEL = cpu_pipe
     COCOTB_TEST_MODULES = test_perf
 endif

@@ -7,3 +7,9 @@ __pycache__/
 .venv/
 riscv-tests/build/
 tests/perf_*.json
+sw/build/
+fpga/output_files/
+fpga/db/
+fpga/incremental_db/
+fpga/*.hex
+fpga/*.qws

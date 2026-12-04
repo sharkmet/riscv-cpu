@@ -21,3 +21,16 @@ jobs:
       - name: Run ${{ matrix.block }} tests
         working-directory: tests
         run: make TEST=${{ matrix.block }} WAVES=0
+
+  software:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Icarus Verilog and the RISC-V compiler
+        run: sudo apt-get update && sudo apt-get install -y iverilog gcc-riscv64-unknown-elf
+      - name: Run hello.c on the CPU
+        working-directory: sw
+        run: make run PROG=hello | tee hello.out && grep -q "Hello from" hello.out
+      - name: Run fib.c on the CPU
+        working-directory: sw
+        run: make run PROG=fib | tee fib.out && grep -q "fib(15) = 610" fib.out
