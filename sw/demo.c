@@ -110,20 +110,24 @@ static void mandelbrot(void) {
 
 // ---------------------------------------------------------------------------
 
+static void row(const char *k1, const char *v1, const char *k2, const char *v2) {
+    puts("  ");
+    color(244); puts(k1); color(231); puts(v1);
+    color(244); puts(k2); color(231); puts(v2); puts("\n");
+}
+
 int main(void) {
     unsigned int t0 = cycles();
 
     // ---- boot banner ----
     puts("\n");
-    bold(); color(81);
-    puts("  +----------------------------------------------------------------------+\n");
-    puts("  |                     G A R Y ' S   R I S C - V   C P U                |\n");
-    puts("  +----------------------------------------------------------------------+\n");
-    reset();
-    color(250); puts("  core      "); color(231); puts("RV32I, 5-stage pipeline (IF ID EX MEM WB)\n");
-    color(250); puts("  hazards   "); color(231); puts("full forwarding, load-use stall, branch flush\n");
-    color(250); puts("  verified  "); color(118); puts("riscv-tests rv32ui 40/40, CI on every commit\n");
-    color(250); puts("  memory    "); color(231); puts("16 KB code + 16 KB data, memory-mapped UART\n");
+    bold(); color(81); puts("  riscv-cpu"); reset();
+    color(244); puts("  boot @ 0x00000000                      Gary Sun, 2026\n");
+    color(238); puts("  ----------------------------------------------------------------\n");
+    row("core      ", "RV32I, 5-stage pipeline   ", "fmax  ", "51.2 MHz (MAX 10, 85C)");
+    row("hazards   ", "forwarding, stall, flush  ", "cpi   ", "1.14 (riscv-tests)");
+    row("verify    ", "riscv-tests rv32ui 40/40  ", "area  ", "3,308 LE (7%)");
+    row("memory    ", "16 KB code + 16 KB data   ", "uart  ", "115200 baud, MMIO");
     reset();
 
     // ---- benchmarks ----
