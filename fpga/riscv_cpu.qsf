@@ -6,6 +6,9 @@
 
 set_global_assignment -name FAMILY "MAX 10"
 set_global_assignment -name DEVICE 10M50DAF484C7G
+# Lets block RAM start with preloaded contents (the program). The MAX 10's default
+# mode doesn't allow that, and Quartus would build the memories from logic instead.
+set_global_assignment -name INTERNAL_FLASH_UPDATE_MODE "SINGLE IMAGE WITH ERAM"
 set_global_assignment -name TOP_LEVEL_ENTITY fpga_top
 set_global_assignment -name PROJECT_OUTPUT_DIRECTORY output_files
 

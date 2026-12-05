@@ -1,13 +1,3 @@
-// 5-stage pipelined RV32I CPU: IF, ID, EX, MEM, WB.
-// Hazards: forwarding (EX/MEM, MEM/WB, WB bypass), load-use stall, flush on taken branches/jumps.
-// Memory map:  0x0000_0000  data memory (16 KB)
-//              0x1000_0000  UART TX     (write: send the low byte)
-//              0x1000_0004  UART status (read: bit 0 = busy)
-//              0x1000_0008  cycle count (read: clock cycles since reset)
-// Memories are block-RAM style (clocked reads), so the design maps onto an FPGA:
-//   - instruction memory is read with the NEXT pc, so the instruction is ready in IF
-//   - data memory is read in MEM, and the load value is picked out in WB
-
 `default_nettype none
 
 `include "alu_pkg.sv"
@@ -36,9 +26,7 @@ module cpu_pipe #(
     output logic uart_txd
 );
 
-    // =======================================================================
     // IF
-    // =======================================================================
     logic [31:0] pc, pc_next, if_instr;
     logic        ex_redirect;
     logic [31:0] ex_target;
@@ -55,9 +43,7 @@ module cpu_pipe #(
 
     logic [31:0] fetch_addr;
 
-    assign fetch_addr = rst ? 32'd0 :
-                        stall ? pc   :
-                                pc_next;
+    assign fetch_addr = rst ? 32'd0 : stall ? pc : pc_next;
 
     imem_bram #(.INIT_FILE(IMEM_INIT)) u_imem (.clk(clk), .addr(fetch_addr), .instr(if_instr));
 
@@ -74,9 +60,7 @@ module cpu_pipe #(
         end
     end
 
-    // =======================================================================
     // ID
-    // =======================================================================
     logic [4:0]  id_rs1, id_rs2, id_rd;
     logic [2:0]  id_funct3;
     logic        id_reg_write, id_alu_src_b, id_mem_read, id_mem_write;
@@ -106,7 +90,6 @@ module cpu_pipe #(
         .we(wb_reg_write & ~rst), .rd(wb_rd), .rd_data(wb_data)
     );
 
-    // WB bypass: WB writes the regfile at the end of this cycle, ID reads it now.
     logic [31:0] id_rs1_val, id_rs2_val;
 
     assign id_rs1_val = (wb_reg_write && wb_rd != 5'd0 && wb_rd == id_rs1) ? wb_data : id_rs1_data;
@@ -120,9 +103,6 @@ module cpu_pipe #(
     logic        id_ex_branch, id_ex_jal, id_ex_jalr;
     logic [1:0]  id_ex_alu_src_a, id_ex_wb_sel;
     logic [3:0]  id_ex_alu_op;
-
-    // Load-use hazard: the load in EX writes a register the instruction in ID reads.
-    assign stall = id_ex_mem_read && id_ex_rd != 5'd0 && (id_ex_rd == id_rs1 || id_ex_rd == id_rs2);
 
     always_ff @(posedge clk) begin
         if (rst || stall || flush) begin    // bubble
@@ -154,13 +134,10 @@ module cpu_pipe #(
         end
     end
 
-    // =======================================================================
     // EX
-    // =======================================================================
     logic [31:0] ex_alu_a, ex_alu_b, ex_alu_result;
     logic        ex_alu_zero, ex_branch_taken;
 
-    // Declared here because forwarding reads them.
     logic [31:0] ex_mem_alu_result, ex_mem_rs2_data, ex_mem_pc_plus4;
     logic [4:0]  ex_mem_rd;
     logic [2:0]  ex_mem_funct3;
@@ -170,10 +147,10 @@ module cpu_pipe #(
     logic [4:0]  mem_wb_rd;
     logic        mem_wb_reg_write;
     logic [1:0]  mem_wb_wb_sel;
-    logic [2:0]  mem_wb_funct3;      // load size        (new: needed in WB now)
-    logic [1:0]  mem_wb_byte_off;    // which byte/half  (new)
-    logic        mem_wb_is_io;       // device load?     (new)
-    logic [31:0] mem_wb_io_rdata;    // device value     (new)
+    logic [2:0]  mem_wb_funct3;
+    logic [1:0]  mem_wb_byte_off;
+    logic        mem_wb_is_io;
+    logic [31:0] mem_wb_io_rdata;
 
     // Forwarding
     logic [31:0] ex_mem_fwd_value;
@@ -181,6 +158,15 @@ module cpu_pipe #(
     logic [31:0] ex_rs1_val, ex_rs2_val;
 
     assign ex_mem_fwd_value = (ex_mem_wb_sel == `WB_PC4) ? ex_mem_pc_plus4 : ex_mem_alu_result;
+    logic [31:0] mem_wb_fwd_value;
+    assign mem_wb_fwd_value = (mem_wb_wb_sel == `WB_PC4) ? mem_wb_pc_plus4 : mem_wb_alu_result;
+
+    // Loads are never forwarded to EX (keeps the BRAM output off the ALU path).
+    // A user of a load waits in ID until the load reaches WB.
+    logic load_in_ex, load_in_mem;
+    assign load_in_ex  = id_ex_mem_read  && id_ex_rd  != 5'd0 && (id_ex_rd  == id_rs1 || id_ex_rd  == id_rs2);
+    assign load_in_mem = ex_mem_mem_read && ex_mem_rd != 5'd0 && (ex_mem_rd == id_rs1 || ex_mem_rd == id_rs2);
+    assign stall = load_in_ex || load_in_mem;
 
     always_comb begin
         fwd_a = `FWD_NONE;
@@ -194,7 +180,7 @@ module cpu_pipe #(
     always_comb begin
         case (fwd_a)
             `FWD_MEM: ex_rs1_val = ex_mem_fwd_value;
-            `FWD_WB:  ex_rs1_val = wb_data;
+            `FWD_WB:  ex_rs1_val = mem_wb_fwd_value;
             default:  ex_rs1_val = id_ex_rs1_data;
         endcase
     end
@@ -202,7 +188,7 @@ module cpu_pipe #(
     always_comb begin
         case (fwd_b)
             `FWD_MEM: ex_rs2_val = ex_mem_fwd_value;
-            `FWD_WB:  ex_rs2_val = wb_data;
+            `FWD_WB:  ex_rs2_val = mem_wb_fwd_value;
             default:  ex_rs2_val = id_ex_rs2_data;
         endcase
     end
@@ -256,12 +242,10 @@ module cpu_pipe #(
         end
     end
 
-    // =======================================================================
-    // MEM: data memory and memory-mapped I/O
-    // =======================================================================
-    logic [31:0] dmem_word;      // data memory's read: the whole word, arrives in WB
-    logic [31:0] io_rdata;       // what the devices read
-    logic        is_io;          // this load/store is to a device, not memory
+    // MEM
+    logic [31:0] dmem_word;
+    logic [31:0] io_rdata;
+    logic        is_io;
 
     assign is_io = ex_mem_alu_result[31:28] == 4'h1;
 
@@ -288,7 +272,6 @@ module cpu_pipe #(
         else     cycle_count <= cycle_count + 32'd1;
     end
 
-    // What a load from a device register returns.
     always_comb begin
         case (io_reg)
             2'd1:    io_rdata = {31'd0, uart_busy};   // 0x1000_0004: UART status
@@ -314,14 +297,10 @@ module cpu_pipe #(
         end
     end
 
-    // =======================================================================
     // WB
-    // =======================================================================
     assign wb_reg_write = mem_wb_reg_write;
     assign wb_rd        = mem_wb_rd;
 
-    // Pick a byte / half-word out of the loaded word and extend it to 32 bits
-    // (this used to happen inside dmem; it moved here because the word now arrives in WB).
     logic [31:0] load_value, mem_wb_mem_rdata;
     logic [7:0]  ld_b;
     logic [15:0] ld_h;
@@ -343,7 +322,7 @@ module cpu_pipe #(
         endcase
     end
 
-    assign mem_wb_mem_rdata = mem_wb_is_io ? mem_wb_io_rdata: load_value;
+    assign mem_wb_mem_rdata = mem_wb_is_io ? mem_wb_io_rdata : load_value;
 
     always_comb begin
         case (mem_wb_wb_sel)
